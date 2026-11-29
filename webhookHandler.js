@@ -244,14 +244,30 @@ async function processSeerrWebhookEvent({ notificationType, requestId, seerrConf
   }
 }
 
+function extractWebhookSecret(headers = {}) {
+  if (headers['x-webhook-secret']) {
+    return String(headers['x-webhook-secret']).trim();
+  }
+  const auth = headers['authorization'];
+  if (!auth) return '';
+  const str = String(auth).trim();
+  return str.toLowerCase().startsWith('bearer ') ? str.slice(7).trim() : str;
+}
+
 async function handleWebhook(req, res, scheduler, deps = {}) {
   const rawFlags = scheduler.config.rawFlags || {};
   const seerrConfig = parseSeerrConfig(rawFlags);
 
-  const providedSecret = req.headers['x-webhook-secret'];
+  const providedSecret = extractWebhookSecret(req.headers);
   if (!timingSafeSecretMatch(providedSecret, seerrConfig.webhookSecret)) {
     logger.warn('SeerrWebhook', 'Unauthorized webhook attempt', {
       ip: req.socket?.remoteAddress,
+      hasHeaderSecret: Boolean(providedSecret),
+      hasConfiguredSecret: Boolean(seerrConfig.webhookSecret),
+      providedLength: providedSecret.length,
+      configuredLength: seerrConfig.webhookSecret.length,
+      configuredIsMasked: seerrConfig.webhookSecret === '********',
+      headerUsed: req.headers['x-webhook-secret'] ? 'x-webhook-secret' : req.headers['authorization'] ? 'authorization' : 'none',
     });
     res.writeHead(401, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Unauthorized' }));
@@ -259,12 +275,17 @@ async function handleWebhook(req, res, scheduler, deps = {}) {
   }
 
   if (!seerrConfig.enabled) {
+    logger.info('SeerrWebhook', 'Webhook received while Seerr notifications disabled');
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ status: 'disabled' }));
     return;
   }
 
   if (!seerrConfig.valid) {
+    logger.warn('SeerrWebhook', 'Webhook ignored because Seerr config is incomplete', {
+      missingKeys: seerrConfig.missingKeys,
+      emptyKeys: seerrConfig.emptyKeys,
+    });
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(
       JSON.stringify({
@@ -279,7 +300,10 @@ async function handleWebhook(req, res, scheduler, deps = {}) {
   let body;
   try {
     body = await readJsonBody(req);
-  } catch {
+  } catch (err) {
+    logger.warn('SeerrWebhook', 'Invalid JSON payload received on /webhooks/seerr', {
+      error: err.message,
+    });
     res.writeHead(400, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Invalid JSON payload' }));
     return;
@@ -289,6 +313,10 @@ async function handleWebhook(req, res, scheduler, deps = {}) {
   const requestId = body.request_id || body.request?.request_id || body.request?.id || '';
 
   if (notificationType === 'TEST_NOTIFICATION' || !requestId) {
+    logger.info('SeerrWebhook', 'Ignored test ping or empty requestId webhook', {
+      notificationType: notificationType || null,
+      hasRequestId: Boolean(requestId),
+    });
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ status: 'ignored' }));
     return;
