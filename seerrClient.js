@@ -73,11 +73,22 @@ async function fetchMediaDetails(baseUrl, apiKey, mediaType, tmdbId, { publicUrl
 
   const mediaInfo = data.mediaInfo || {};
   const cleanJfUrl = String(jellyfinPublicUrl || '').replace(/\/+$/, '');
-  const jellyfinUrl = mediaInfo.mediaUrl
-    ? String(mediaInfo.mediaUrl).trim()
-    : mediaInfo.jellyfinMediaId
-      ? `${cleanJfUrl}/web/#/details?id=${encodeURIComponent(mediaInfo.jellyfinMediaId)}`
-      : cleanJfUrl;
+  let jellyfinUrl = cleanJfUrl;
+  if (cleanJfUrl && mediaInfo.jellyfinMediaId) {
+    jellyfinUrl = `${cleanJfUrl}/web/#/details?id=${encodeURIComponent(mediaInfo.jellyfinMediaId)}`;
+  } else if (mediaInfo.mediaUrl) {
+    const rawMediaUrl = String(mediaInfo.mediaUrl).trim();
+    if (cleanJfUrl) {
+      try {
+        const parsed = new URL(rawMediaUrl);
+        jellyfinUrl = `${cleanJfUrl}${parsed.pathname}${parsed.search}${parsed.hash}`;
+      } catch {
+        jellyfinUrl = cleanJfUrl;
+      }
+    } else {
+      jellyfinUrl = rawMediaUrl;
+    }
+  }
 
   return {
     mediaName,
